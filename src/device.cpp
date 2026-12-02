@@ -3,6 +3,7 @@
 
 #include "config.h"
 #include "swapchain.h"
+#include "vulkan/vulkan_core.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -300,7 +301,10 @@ VkDevice createDevice(VkInstance instance, VkPhysicalDevice physicalDevice, uint
 
 #ifdef VK_KHR_opacity_micromap
 	if (ommSupported)
+	{
 		extensions.push_back(VK_KHR_OPACITY_MICROMAP_EXTENSION_NAME);
+		extensions.push_back(VK_KHR_DEVICE_ADDRESS_COMMANDS_EXTENSION_NAME);
+	}
 #endif
 
 	VkPhysicalDeviceFeatures2 features = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
@@ -373,6 +377,9 @@ VkDevice createDevice(VkInstance instance, VkPhysicalDevice physicalDevice, uint
 	// This will only be used if ommSupported=true (see below)
 	VkPhysicalDeviceOpacityMicromapFeaturesKHR featuresOMM = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_OPACITY_MICROMAP_FEATURES_KHR };
 	featuresOMM.micromap = true;
+
+	VkPhysicalDeviceDeviceAddressCommandsFeaturesKHR featuresDAC = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEVICE_ADDRESS_COMMANDS_FEATURES_KHR };
+	featuresDAC.deviceAddressCommands = true;
 #endif
 
 	VkDeviceCreateInfo createInfo = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO };
@@ -424,6 +431,9 @@ VkDevice createDevice(VkInstance instance, VkPhysicalDevice physicalDevice, uint
 	{
 		*ppNext = &featuresOMM;
 		ppNext = &featuresOMM.pNext;
+
+		*ppNext = &featuresDAC;
+		ppNext = &featuresDAC.pNext;
 	}
 #endif
 

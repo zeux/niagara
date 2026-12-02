@@ -602,6 +602,7 @@ VkAccelerationStructureKHR buildOMM(VkDevice device, Buffer& ommBuffer, uint32_t
 	VkAccelerationStructureGeometryMicromapDataKHR ommg = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_MICROMAP_DATA_KHR };
 	ommg.usageCountsCount = usageCountsCount;
 	ommg.pUsageCounts = usages;
+	ommg.triangleArrayStride = sizeof(VkMicromapTriangleKHR);
 
 	VkAccelerationStructureGeometryKHR geometry = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR };
 	geometry.pNext = &ommg;
@@ -614,22 +615,22 @@ VkAccelerationStructureKHR buildOMM(VkDevice device, Buffer& ommBuffer, uint32_t
 	buildInfo.geometryCount = 1;
 	buildInfo.pGeometries = &geometry;
 
-	uint32_t primitiveCount = 1;
-
 	VkAccelerationStructureBuildSizesInfoKHR sizeInfo = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR };
-	vkGetAccelerationStructureBuildSizesKHR(device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &buildInfo, &primitiveCount, &sizeInfo);
+	vkGetAccelerationStructureBuildSizesKHR(device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &buildInfo, nullptr, &sizeInfo);
 
 	printf("OMM accelerationStructureSize: %.2f MB, scratchSize: %.2f MB\n", double(sizeInfo.accelerationStructureSize) / 1e6, double(sizeInfo.buildScratchSize) / 1e6);
 
 	Buffer scratchBuffer;
 	createBuffer(scratchBuffer, device, memoryProperties, sizeInfo.buildScratchSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 
-	Buffer inputBuffer;
-	createBuffer(inputBuffer, device, memoryProperties, ommDescs.size() * sizeof(VkMicromapTriangleKHR) + ommData.size(), VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+	// ensure OMM data (that follows descriptors) is aligned to 128
+	size_t dataOffset = (ommDescs.size() * sizeof(VkMicromapTriangleKHR) + 127) & ~size_t(127);
 
-	ommg.data = getBufferAddress(inputBuffer, device) + ommDescs.size() * sizeof(VkMicromapTriangleKHR);
-	ommg.triangleArray = getBufferAddress(inputBuffer, device);
-	ommg.triangleArrayStride = sizeof(VkMicromapTriangleKHR);
+	Buffer inputBuffer;
+	createBuffer(inputBuffer, device, memoryProperties, dataOffset + ommData.size(), VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+
+	ommg.data = inputBuffer.address + dataOffset;
+	ommg.triangleArray = inputBuffer.address;
 
 	VkMicromapTriangleKHR* trianglePtr = static_cast<VkMicromapTriangleKHR*>(inputBuffer.data);
 
@@ -645,17 +646,17 @@ VkAccelerationStructureKHR buildOMM(VkDevice device, Buffer& ommBuffer, uint32_t
 		trianglePtr[i] = triangle;
 	}
 
-	memcpy(static_cast<char*>(inputBuffer.data) + ommDescs.size() * sizeof(VkMicromapTriangleKHR), ommData.data(), ommData.size());
+	memcpy(static_cast<char*>(inputBuffer.data) + dataOffset, ommData.data(), ommData.size());
 
 	createBuffer(ommBuffer, device, memoryProperties, sizeInfo.accelerationStructureSize, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 
-	VkAccelerationStructureCreateInfoKHR accelerationInfo = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR };
-	accelerationInfo.buffer = ommBuffer.buffer;
-	accelerationInfo.size = sizeInfo.accelerationStructureSize;
+	VkAccelerationStructureCreateInfo2KHR accelerationInfo = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_2_KHR };
+	accelerationInfo.addressRange.address = ommBuffer.address;
+	accelerationInfo.addressRange.size = sizeInfo.accelerationStructureSize;
 	accelerationInfo.type = VK_ACCELERATION_STRUCTURE_TYPE_OPACITY_MICROMAP_KHR;
 
 	VkAccelerationStructureKHR omm = nullptr;
-	VK_CHECK(vkCreateAccelerationStructureKHR(device, &accelerationInfo, nullptr, &omm));
+	VK_CHECK(vkCreateAccelerationStructure2KHR(device, &accelerationInfo, nullptr, &omm));
 
 	buildInfo.dstAccelerationStructure = omm;
 	buildInfo.scratchData.deviceAddress = getBufferAddress(scratchBuffer, device);
@@ -667,9 +668,7 @@ VkAccelerationStructureKHR buildOMM(VkDevice device, Buffer& ommBuffer, uint32_t
 
 	VK_CHECK(vkBeginCommandBuffer(commandBuffer, &beginInfo));
 
-	VkAccelerationStructureBuildRangeInfoKHR buildRange = {};
-	buildRange.primitiveCount = primitiveCount;
-	const VkAccelerationStructureBuildRangeInfoKHR* buildRangePtr = &buildRange;
+	const VkAccelerationStructureBuildRangeInfoKHR* buildRangePtr = nullptr;
 
 	vkCmdBuildAccelerationStructuresKHR(commandBuffer, 1, &buildInfo, &buildRangePtr);
 

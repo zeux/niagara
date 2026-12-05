@@ -2097,6 +2097,10 @@ int main(int argc, const char** argv)
 
 			VK_CHECK_QUERY(vkGetQueryPoolResults(device, queryPoolsTimestamp[waitIndex], 0, COUNTOF(timestampResults), sizeof(timestampResults), timestampResults, sizeof(timestampResults[0]), VK_QUERY_RESULT_64_BIT));
 
+			// some drivers return invalid timestamps; if frame time is negative, we can't trust any of them
+			if (timestampResults[1] < timestampResults[0])
+				memset(timestampResults, 0, sizeof(timestampResults));
+
 			if (queryPrimitives)
 			{
 				VkQueryPool queryPoolPrimitivesResults = pipelineResultsMesh[waitIndex] ? queryPoolsMesh[waitIndex] : queryPoolsPipeline[waitIndex];

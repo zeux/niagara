@@ -9,7 +9,7 @@ The code will be written on stream.
 
 # Requirements
 
-The renderer was originally written using Visual Studio and targeted Windows desktops with modern Vulkan drivers. Since then the development platform has switched to Linux, but you can still build and run it on Windows - via CMake.
+The renderer was originally written using Visual Studio and targeted Windows desktops with modern Vulkan drivers. Since then the development platform has switched to Linux, but you can still build and run it on Windows - via CMake. On macOS, the renderer also works when using recent versions of KosmicKrisp, although some features and optimizations are disabled.
 
 # Building
 

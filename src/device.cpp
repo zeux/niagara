@@ -266,7 +266,7 @@ VkPhysicalDevice pickPhysicalDevice(VkPhysicalDevice* physicalDevices, uint32_t 
 	return result;
 }
 
-VkDevice createDevice(VkInstance instance, VkPhysicalDevice physicalDevice, uint32_t familyIndex, bool meshShadingSupported, bool meshShaderQueriesSupported, bool raytracingSupported, bool clusterrtSupported, bool descheapSupported, bool ommSupported)
+VkDevice createDevice(VkInstance instance, VkPhysicalDevice physicalDevice, uint32_t familyIndex, bool meshShadingSupported, bool meshShaderQueriesSupported, bool pipelineQueriesSupported, bool samplerMinmaxSupported, bool raytracingSupported, bool clusterrtSupported, bool descheapSupported, bool ommSupported)
 {
 	float queuePriorities[] = { 1.0f };
 
@@ -309,7 +309,8 @@ VkDevice createDevice(VkInstance instance, VkPhysicalDevice physicalDevice, uint
 
 	VkPhysicalDeviceFeatures2 features = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
 	features.features.multiDrawIndirect = true;
-	features.features.pipelineStatisticsQuery = true;
+	features.features.pipelineStatisticsQuery = pipelineQueriesSupported;
+	features.features.shaderImageGatherExtended = true;
 	features.features.shaderInt16 = true;
 	features.features.shaderInt64 = true;
 	features.features.samplerAnisotropy = true;
@@ -324,7 +325,7 @@ VkDevice createDevice(VkInstance instance, VkPhysicalDevice physicalDevice, uint
 	features12.uniformAndStorageBuffer8BitAccess = true;
 	features12.shaderFloat16 = true;
 	features12.shaderInt8 = true;
-	features12.samplerFilterMinmax = true;
+	features12.samplerFilterMinmax = samplerMinmaxSupported;
 	features12.scalarBlockLayout = true;
 
 	// required for raytracing & descriptor heaps

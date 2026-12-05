@@ -600,7 +600,7 @@ int main(int argc, const char** argv)
 		printf("WARNING: pipeline queries are not supported; disabling triangle count queries\n");
 
 	if (!samplerMinmaxSupported)
-		printf("WARNING: min reduction samplers are not supported; occlusion culling will be incorrect\n");
+		printf("WARNING: min reduction samplers are not supported; occlusion culling will be less efficient\n");
 
 	meshShadingEnabled = meshShadingSupported;
 
@@ -647,8 +647,7 @@ int main(int argc, const char** argv)
 
 	VkSampler textureSampler = createSampler(device, VK_FILTER_LINEAR, VK_SAMPLER_MIPMAP_MODE_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT);
 	VkSampler filterSampler = createSampler(device, VK_FILTER_LINEAR, VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
-	// TODO: without min reduction we fall back to nearest filtering, which is not conservative
-	VkFilter depthFilter = samplerMinmaxSupported ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+	VkFilter depthFilter = samplerMinmaxSupported ? VK_FILTER_LINEAR : VK_FILTER_NEAREST; // without min reduction we dilate depth pyramid instead
 	VkSamplerReductionMode depthReduction = samplerMinmaxSupported ? VK_SAMPLER_REDUCTION_MODE_MIN : VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE;
 	VkSampler depthSampler = createSampler(device, depthFilter, VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, depthReduction);
 
@@ -762,7 +761,7 @@ int main(int argc, const char** argv)
 		replace(clustercullPipeline, createComputePipeline(device, pipelineCache, clustercullProgram, { /* LATE= */ false }));
 		replace(clusterculllatePipeline, createComputePipeline(device, pipelineCache, clustercullProgram, { /* LATE= */ true }));
 
-		replace(depthreducePipeline, createComputePipeline(device, pipelineCache, depthreduceProgram));
+		replace(depthreducePipeline, createComputePipeline(device, pipelineCache, depthreduceProgram, { /* DILATE= */ !samplerMinmaxSupported }));
 
 		replace(meshPipeline, createGraphicsPipeline(device, pipelineCache, gbufferInfo, meshProgram));
 		replace(meshpostPipeline, createGraphicsPipeline(device, pipelineCache, gbufferInfo, meshProgram, { /* LATE= */ false, /* TASK= */ false, /* POST= */ 1 }));
@@ -1755,6 +1754,10 @@ int main(int argc, const char** argv)
 				uint32_t levelHeight = std::max(1u, depthPyramidHeight >> i);
 
 				vec4 reduceData = vec4(levelWidth, levelHeight, 0, 0);
+
+				// dilation uses 3x3 gathers when reducing depth buffer and 2x2 gathers when reducing previous mip
+				int dilate = samplerMinmaxSupported ? 0 : (i == 0 ? 3 : 2);
+				memcpy(&reduceData.z, &dilate, sizeof(dilate));
 
 				dispatch(commandBuffer, framedesc, depthreduceProgram, levelWidth, levelHeight, reduceData, descriptors);
 

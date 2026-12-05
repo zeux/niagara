@@ -310,6 +310,7 @@ VkDevice createDevice(VkInstance instance, VkPhysicalDevice physicalDevice, uint
 	VkPhysicalDeviceFeatures2 features = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
 	features.features.multiDrawIndirect = true;
 	features.features.pipelineStatisticsQuery = pipelineQueriesSupported;
+	features.features.shaderImageGatherExtended = true;
 	features.features.shaderInt16 = true;
 	features.features.shaderInt64 = true;
 	features.features.samplerAnisotropy = true;

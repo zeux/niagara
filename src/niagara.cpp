@@ -29,7 +29,6 @@
 #endif
 
 bool meshShadingEnabled = true;
-bool meshShaderQueriesSupported = true;
 bool cullingEnabled = true;
 bool lodEnabled = true;
 bool occlusionEnabled = true;
@@ -533,6 +532,7 @@ int main(int argc, const char** argv)
 	VK_CHECK(vkEnumerateDeviceExtensionProperties(physicalDevice, 0, &extensionCount, extensions.data()));
 
 	bool meshShadingSupported = false;
+	bool meshShaderQueriesSupported = false;
 	bool raytracingSupported = false;
 	bool clusterrtSupported = false;
 	bool descheapSupported = false;
@@ -587,6 +587,21 @@ int main(int argc, const char** argv)
 			printf("WARNING: EXT_mesh_shader support is incomplete; disabling mesh shader queries\n");
 	}
 
+	VkPhysicalDeviceVulkan12Features featuresCore12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
+	VkPhysicalDeviceFeatures2 featuresCore = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+	featuresCore.pNext = &featuresCore12;
+
+	vkGetPhysicalDeviceFeatures2(physicalDevice, &featuresCore);
+
+	bool pipelineQueriesSupported = featuresCore.features.pipelineStatisticsQuery;
+	bool samplerMinmaxSupported = featuresCore12.samplerFilterMinmax;
+
+	if (!pipelineQueriesSupported)
+		printf("WARNING: pipeline queries are not supported; disabling triangle count queries\n");
+
+	if (!samplerMinmaxSupported)
+		printf("WARNING: min reduction samplers are not supported; occlusion culling will be incorrect\n");
+
 	meshShadingEnabled = meshShadingSupported;
 
 	VkPhysicalDeviceProperties2 props2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
@@ -612,7 +627,7 @@ int main(int argc, const char** argv)
 	uint32_t familyIndex = getGraphicsFamilyIndex(physicalDevice);
 	assert(familyIndex != VK_QUEUE_FAMILY_IGNORED);
 
-	VkDevice device = createDevice(instance, physicalDevice, familyIndex, meshShadingSupported, meshShaderQueriesSupported, raytracingSupported, clusterrtSupported, descheapSupported, ommSupported);
+	VkDevice device = createDevice(instance, physicalDevice, familyIndex, meshShadingSupported, meshShaderQueriesSupported, pipelineQueriesSupported, samplerMinmaxSupported, raytracingSupported, clusterrtSupported, descheapSupported, ommSupported);
 	assert(device);
 
 	volkLoadDevice(device);
@@ -632,7 +647,10 @@ int main(int argc, const char** argv)
 
 	VkSampler textureSampler = createSampler(device, VK_FILTER_LINEAR, VK_SAMPLER_MIPMAP_MODE_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT);
 	VkSampler filterSampler = createSampler(device, VK_FILTER_LINEAR, VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE);
-	VkSampler depthSampler = createSampler(device, VK_FILTER_LINEAR, VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_REDUCTION_MODE_MIN);
+	// TODO: without min reduction we fall back to nearest filtering, which is not conservative
+	VkFilter depthFilter = samplerMinmaxSupported ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+	VkSamplerReductionMode depthReduction = samplerMinmaxSupported ? VK_SAMPLER_REDUCTION_MODE_MIN : VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE;
+	VkSampler depthSampler = createSampler(device, depthFilter, VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, depthReduction);
 
 	VkFormat depthFormat = VK_FORMAT_D32_SFLOAT;
 
@@ -780,10 +798,11 @@ int main(int argc, const char** argv)
 	for (int i = 0; i < MAX_FRAMES; ++i)
 	{
 		queryPoolsTimestamp[i] = createQueryPool(device, 128, VK_QUERY_TYPE_TIMESTAMP);
-		queryPoolsPipeline[i] = createQueryPool(device, 4, VK_QUERY_TYPE_PIPELINE_STATISTICS);
+		if (pipelineQueriesSupported)
+			queryPoolsPipeline[i] = createQueryPool(device, 4, VK_QUERY_TYPE_PIPELINE_STATISTICS);
 		if (meshShaderQueriesSupported)
 			queryPoolsMesh[i] = createQueryPool(device, 4, VK_QUERY_TYPE_MESH_PRIMITIVES_GENERATED_EXT);
-		assert(queryPoolsTimestamp[i] && queryPoolsPipeline[i] && (!meshShaderQueriesSupported || queryPoolsMesh[i]));
+		assert(queryPoolsTimestamp[i] && (!pipelineQueriesSupported || queryPoolsPipeline[i]) && (!meshShaderQueriesSupported || queryPoolsMesh[i]));
 	}
 
 	VkCommandPool commandPools[MAX_FRAMES] = {};
@@ -822,7 +841,7 @@ int main(int argc, const char** argv)
 		    static_cast<char*>(samplerHeap.data) + 0 * samplerDescriptorSize, descheapProperties.samplerDescriptorSize);
 		getDescriptor(device, VK_FILTER_LINEAR, VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_REDUCTION_MODE_WEIGHTED_AVERAGE,
 		    static_cast<char*>(samplerHeap.data) + 1 * samplerDescriptorSize, descheapProperties.samplerDescriptorSize);
-		getDescriptor(device, VK_FILTER_LINEAR, VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_REDUCTION_MODE_MIN,
+		getDescriptor(device, depthFilter, VK_SAMPLER_MIPMAP_MODE_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, depthReduction,
 		    static_cast<char*>(samplerHeap.data) + 2 * samplerDescriptorSize, descheapProperties.samplerDescriptorSize);
 	}
 #endif
@@ -1457,7 +1476,8 @@ int main(int argc, const char** argv)
 		VK_CHECK(vkBeginCommandBuffer(commandBuffer, &beginInfo));
 
 		vkCmdResetQueryPool(commandBuffer, queryPoolTimestamp, 0, 128);
-		vkCmdResetQueryPool(commandBuffer, queryPoolPipeline, 0, 4);
+		if (pipelineQueriesSupported)
+			vkCmdResetQueryPool(commandBuffer, queryPoolPipeline, 0, 4);
 		vkCmdWriteTimestamp(commandBuffer, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, queryPoolTimestamp, 0);
 
 		if (!dvbCleared)
@@ -1536,7 +1556,7 @@ int main(int argc, const char** argv)
 
 		bool meshSubmit = meshShadingSupported && meshShadingEnabled;
 		bool clusterSubmit = meshSubmit && !taskShadingEnabled;
-		bool queryPrimitives = (meshSubmit && meshShaderQueriesSupported) || !meshSubmit;
+		bool queryPrimitives = meshSubmit ? meshShaderQueriesSupported : pipelineQueriesSupported;
 
 		VkQueryPool queryPoolPrimitives = meshSubmit ? queryPoolMesh : queryPoolPipeline;
 		pipelineResultsMesh[frameIndex % MAX_FRAMES] = meshSubmit && meshShaderQueriesSupported;
@@ -1934,7 +1954,7 @@ int main(int argc, const char** argv)
 				ShadeData shadeData = {};
 				shadeData.cameraPosition = camera.position;
 				shadeData.sunDirection = sunDirection;
-				shadeData.shadowsEnabled = shadowsEnabled;
+				shadeData.shadowsEnabled = raytracingSupported && shadowsEnabled;
 				shadeData.inverseViewProjection = inverse(projection * view);
 				shadeData.imageSize = vec2(float(swapchain.width), float(swapchain.height));
 
@@ -2190,7 +2210,8 @@ int main(int argc, const char** argv)
 	for (VkQueryPool pool : queryPoolsTimestamp)
 		vkDestroyQueryPool(device, pool, 0);
 	for (VkQueryPool pool : queryPoolsPipeline)
-		vkDestroyQueryPool(device, pool, 0);
+		if (pool)
+			vkDestroyQueryPool(device, pool, 0);
 	for (VkQueryPool pool : queryPoolsMesh)
 		if (pool)
 			vkDestroyQueryPool(device, pool, 0);

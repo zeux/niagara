@@ -253,7 +253,7 @@ void compactBLAS(VkDevice device, std::vector<VkAccelerationStructureKHR>& blas,
 	blasBuffer = compactedBuffer;
 }
 
-void buildCBLAS(VkDevice device, const std::vector<Mesh>& meshes, const std::vector<Meshlet>& meshlets, const Buffer& vxb, const Buffer& mdb, std::vector<VkAccelerationStructureKHR>& blas, Buffer& blasBuffer, VkCommandPool commandPool, VkCommandBuffer commandBuffer, VkQueue queue, const VkPhysicalDeviceMemoryProperties& memoryProperties)
+void buildCBLAS(VkDevice device, const std::vector<Mesh>& meshes, const std::vector<Meshlet>& meshlets, const Buffer& vxb, const Buffer& mdb, VkAccelerationStructureKHR omm, const Buffer& ommixb, std::vector<VkAccelerationStructureKHR>& blas, Buffer& blasBuffer, VkCommandPool commandPool, VkCommandBuffer commandBuffer, VkQueue queue, const VkPhysicalDeviceMemoryProperties& memoryProperties)
 {
 #ifdef VK_NV_cluster_acceleration_structure
 	const size_t kAlignment = 256;        // required by spec for acceleration structures
@@ -269,7 +269,7 @@ void buildCBLAS(VkDevice device, const std::vector<Mesh>& meshes, const std::vec
 
 	VkClusterAccelerationStructureInputInfoNV clusterInfo = { VK_STRUCTURE_TYPE_CLUSTER_ACCELERATION_STRUCTURE_INPUT_INFO_NV };
 	clusterInfo.maxAccelerationStructureCount = 0;
-	clusterInfo.flags = kBuildCLAS;
+	clusterInfo.flags = kBuildCLAS | (omm ? VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_CLUSTER_OPACITY_MICROMAPS_BIT_NV : 0);
 	clusterInfo.opType = VK_CLUSTER_ACCELERATION_STRUCTURE_OP_TYPE_BUILD_TRIANGLE_CLUSTER_NV;
 	clusterInfo.opMode = VK_CLUSTER_ACCELERATION_STRUCTURE_OP_MODE_IMPLICIT_DESTINATIONS_NV;
 	clusterInfo.opInput.pTriangleClusters = &clusterSizes;
@@ -337,6 +337,16 @@ void buildCBLAS(VkDevice device, const std::vector<Mesh>& meshes, const std::vec
 
 	VkDeviceAddress mdbAddress = getBufferAddress(mdb, device);
 	VkDeviceAddress vxbAddress = getBufferAddress(vxb, device);
+	VkDeviceAddress ommixbAddress = omm ? getBufferAddress(ommixb, device) : 0;
+	VkDeviceAddress ommAddress = 0;
+
+	if (omm)
+	{
+		VkAccelerationStructureDeviceAddressInfoKHR ommInfo = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR };
+		ommInfo.accelerationStructure = omm;
+
+		ommAddress = vkGetAccelerationStructureDeviceAddressKHR(device, &ommInfo);
+	}
 
 	VkClusterAccelerationStructureBuildTriangleClusterInfoNV* clusterData = static_cast<VkClusterAccelerationStructureBuildTriangleClusterInfoNV*>(infosBuffer.data);
 	size_t vxbOffset = 0;
@@ -344,6 +354,10 @@ void buildCBLAS(VkDevice device, const std::vector<Mesh>& meshes, const std::vec
 	for (const Mesh& mesh : meshes)
 	{
 		const MeshLod& lod = mesh.lods[mesh.lodRT];
+
+		// OMM indices are stored per triangle in meshlet order (see buildSceneOmm)
+		uint32_t ommIndexStride = (omm && mesh.ommIndexData) ? 1 << ((mesh.ommIndexData & 3) - 1) : 0;
+		VkDeviceAddress ommIndexAddress = ommixbAddress + (mesh.ommIndexData >> 2);
 
 		for (size_t mi = 0; mi < lod.meshletCount; ++mi)
 		{
@@ -358,6 +372,18 @@ void buildCBLAS(VkDevice device, const std::vector<Mesh>& meshes, const std::vec
 			cluster.vertexBufferStride = sizeof(uint16_t) * 4;
 			cluster.indexBuffer = mdbAddress + (ml.dataOffset + (ml.shortRefs ? (ml.vertexCount + 1) / 2 : ml.vertexCount)) * sizeof(uint32_t);
 			cluster.vertexBuffer = vxbAddress + vxbOffset;
+
+			if (ommIndexStride)
+			{
+				assert(mesh.ommIndexBase == 0);
+
+				cluster.opacityMicromapIndexType = ommIndexStride;
+				cluster.opacityMicromapIndexBufferStride = ommIndexStride;
+				cluster.opacityMicromapArray = ommAddress;
+				cluster.opacityMicromapIndexBuffer = ommIndexAddress;
+
+				ommIndexAddress += ml.triangleCount * ommIndexStride;
+			}
 
 			memcpy(clusterData, &cluster, sizeof(VkClusterAccelerationStructureBuildTriangleClusterInfoNV));
 			clusterData++;

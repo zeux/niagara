@@ -10,7 +10,7 @@
 #include <string.h>
 
 const uint32_t kSceneCacheMagic = 0x434E4353; // 'SCNC'
-const uint32_t kSceneCacheVersion = 7;
+const uint32_t kSceneCacheVersion = 8;
 const uint32_t kSceneCameraVersion = 1;
 
 struct SceneHeader
@@ -350,6 +350,9 @@ bool loadSceneCache(const char* path, Geometry& geometry, std::vector<Material>&
 			uint32_t triangleCount = lod.indexCount / 3;
 
 			normalizeIndicesForOMM(indexBuffer, triangleCount * 3);
+
+			if (clrtMode)
+				normalizeMeshletsForOMM(geometry, mesh);
 		}
 
 	for (std::string& path : texturePaths)

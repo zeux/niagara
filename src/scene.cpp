@@ -877,7 +877,41 @@ void normalizeIndicesForOMM(uint32_t* indices, size_t index_count)
 	}
 }
 
-void buildSceneOmm(Geometry& geometry, const std::vector<Material>& materials, const std::vector<MeshDraw>& draws, const std::vector<std::string>& texturePaths, int ommStates, int ommMip)
+void normalizeMeshletsForOMM(Geometry& geometry, const Mesh& mesh)
+{
+	const MeshLod& lod = mesh.lods[mesh.lodRT];
+
+	for (size_t mi = 0; mi < lod.meshletCount; ++mi)
+	{
+		const Meshlet& ml = geometry.meshlets[lod.meshletOffset + mi];
+
+		uint32_t* refs = &geometry.meshletdata[ml.dataOffset];
+		uint8_t* triangles = reinterpret_cast<uint8_t*>(refs + (ml.shortRefs ? (ml.vertexCount + 1) / 2 : ml.vertexCount));
+
+		for (size_t i = 0; i < size_t(ml.triangleCount) * 3; i += 3)
+		{
+			uint8_t a = triangles[i + 0], b = triangles[i + 1], c = triangles[i + 2];
+
+			// compare vertex references to match normalizeIndicesForOMM
+			uint32_t ra = ml.shortRefs ? (refs[a / 2] >> (a % 2 * 16)) & 0xffff : refs[a];
+			uint32_t rb = ml.shortRefs ? (refs[b / 2] >> (b % 2 * 16)) & 0xffff : refs[b];
+			uint32_t rc = ml.shortRefs ? (refs[c / 2] >> (c % 2 * 16)) & 0xffff : refs[c];
+
+			if (rb < ra && rb < rc)
+			{
+				// abc => bca
+				triangles[i + 0] = b, triangles[i + 1] = c, triangles[i + 2] = a;
+			}
+			else if (rc < ra && rc < rb)
+			{
+				// abc => cab
+				triangles[i + 0] = c, triangles[i + 1] = a, triangles[i + 2] = b;
+			}
+		}
+	}
+}
+
+void buildSceneOmm(Geometry& geometry, const std::vector<Material>& materials, const std::vector<MeshDraw>& draws, const std::vector<std::string>& texturePaths, int ommStates, int ommMip, bool clrt)
 {
 	assert(ommStates == 2 || ommStates == 4);
 
@@ -962,7 +996,36 @@ void buildSceneOmm(Geometry& geometry, const std::vector<Material>& materials, c
 		uint32_t* indexBuffer = geometry.indices.data() + lod.indexOffset;
 		uint32_t triangleCount = lod.indexCount / 3;
 
-		normalizeIndicesForOMM(indexBuffer, triangleCount * 3);
+		// cluster acceleration structures use meshlet triangles, so OMM indices need to follow meshlet triangle order
+		std::vector<uint32_t> clusterIndices;
+
+		if (clrt)
+		{
+			normalizeMeshletsForOMM(geometry, mesh);
+
+			for (size_t mi = 0; mi < lod.meshletCount; ++mi)
+			{
+				const Meshlet& ml = geometry.meshlets[lod.meshletOffset + mi];
+
+				const uint32_t* refs = &geometry.meshletdata[ml.dataOffset];
+				const uint8_t* triangles = reinterpret_cast<const uint8_t*>(refs + (ml.shortRefs ? (ml.vertexCount + 1) / 2 : ml.vertexCount));
+
+				for (size_t k = 0; k < size_t(ml.triangleCount) * 3; ++k)
+				{
+					uint32_t vi = triangles[k];
+					uint32_t ref = ml.shortRefs ? (refs[vi / 2] >> (vi % 2 * 16)) & 0xffff : refs[vi];
+
+					clusterIndices.push_back(ml.baseVertex - mesh.vertexOffset + ref);
+				}
+			}
+
+			assert(clusterIndices.size() == triangleCount * 3);
+			indexBuffer = clusterIndices.data();
+		}
+		else
+		{
+			normalizeIndicesForOMM(indexBuffer, triangleCount * 3);
+		}
 
 		std::vector<unsigned char> measuredLevels(triangleCount, 0);
 		std::vector<unsigned int> measuredSources(triangleCount, 0);
@@ -1036,6 +1099,10 @@ void buildSceneOmm(Geometry& geometry, const std::vector<Material>& materials, c
 		for (size_t i = firstTriangle; i < firstTriangle + triangleCount; ++i)
 			if (ommIndices[i] >= 0 && (indexBase < 0 || indexBase > ommIndices[i]))
 				indexBase = ommIndices[i];
+
+		// cluster acceleration structures do not support index base
+		if (clrt)
+			indexBase = 0;
 
 		int indexRange = 0;
 		for (size_t i = firstTriangle; i < firstTriangle + triangleCount; ++i)

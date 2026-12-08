@@ -876,6 +876,12 @@ int main(int argc, const char** argv)
 	bool verbose = getenv("VERBOSE") && atoi(getenv("VERBOSE"));
 	int ommStates = getenv("OMM") ? atoi(getenv("OMM")) : 4; // enabled by default
 
+	if (clrtMode && !clusterrtSupported)
+	{
+		printf("Error: CLRT mode requires VK_NV_cluster_acceleration_structure\n");
+		return 1;
+	}
+
 	if (argc == 2)
 	{
 		const char* ext = strrchr(argv[1], '.');
@@ -900,7 +906,7 @@ int main(int argc, const char** argv)
 				if (ommStates > 0)
 				{
 					int ommMip = getenv("OMMMIP") ? atoi(getenv("OMMMIP")) : 1;
-					buildSceneOmm(geometry, materials, draws, texturePaths, ommStates, ommMip);
+					buildSceneOmm(geometry, materials, draws, texturePaths, ommStates, ommMip, clrtMode);
 				}
 
 				if (!saveSceneCache(cachePath.c_str(), geometry, materials, draws, lights, texturePaths, animations, keyframes, camera, sunDirection, hashMeta, clrtMode, compressed, verbose))
@@ -1144,13 +1150,13 @@ int main(int argc, const char** argv)
 			memcpy(ommixb.data, geometry.ommIndices.data(), geometry.ommIndices.size());
 		}
 
-		if (clusterrtSupported && clrtMode)
+		if (clrtMode)
 		{
 			Buffer vxb = {};
 			createBuffer(vxb, device, memoryProperties, geometry.meshletvtx0.size() * sizeof(uint16_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | raytracingBufferFlags, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
 			memcpy(vxb.data, geometry.meshletvtx0.data(), geometry.meshletvtx0.size() * sizeof(uint16_t));
 
-			buildCBLAS(device, geometry.meshes, geometry.meshlets, vxb, mdb, blas, blasBuffer, initCommandPool, initCommandBuffer, queue, memoryProperties);
+			buildCBLAS(device, geometry.meshes, geometry.meshlets, vxb, mdb, omm, ommixb, blas, blasBuffer, initCommandPool, initCommandBuffer, queue, memoryProperties);
 
 			destroyBuffer(vxb, device);
 		}
